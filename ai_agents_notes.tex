@@ -1,0 +1,704 @@
+\documentclass[11pt,a4paper]{article}
+
+% ----- Packages -----
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{tcolorbox}
+\usepackage{fancyhdr}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit,backgrounds,shadows}
+
+% ----- Colors -----
+\definecolor{codebg}{RGB}{245,245,247}
+\definecolor{codeframe}{RGB}{210,210,215}
+\definecolor{keyword}{RGB}{0,90,160}
+\definecolor{string}{RGB}{160,60,0}
+\definecolor{comment}{RGB}{100,120,100}
+\definecolor{accent}{RGB}{30,80,140}
+
+% Diagram palette (soft, high-contrast)
+\definecolor{cUser}{RGB}{60,60,70}
+\definecolor{cHarness}{RGB}{33,118,174}
+\definecolor{cLLM}{RGB}{142,68,173}
+\definecolor{cTool}{RGB}{39,174,96}
+\definecolor{cMCP}{RGB}{211,84,0}
+\definecolor{cRules}{RGB}{192,57,43}
+\definecolor{cSkill}{RGB}{41,128,185}
+\definecolor{cExt}{RGB}{127,140,141}
+
+% ----- Hyperref -----
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent,
+  citecolor=accent,
+  pdftitle={AI Agents Interview Notes},
+  pdfauthor={Sagnik}
+}
+
+% ----- Listings (code) -----
+\lstdefinestyle{code}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\footnotesize,
+  keywordstyle=\color{keyword}\bfseries,
+  stringstyle=\color{string},
+  commentstyle=\color{comment}\itshape,
+  frame=single,
+  rulecolor=\color{codeframe},
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  captionpos=b,
+}
+\lstset{style=code}
+
+% ----- Section styling -----
+\titleformat{\section}{\Large\bfseries\color{accent}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\large\bfseries}{\thesubsection}{0.5em}{}
+
+% ----- Header/Footer -----
+\pagestyle{fancy}
+\fancyhf{}
+\rhead{\small AI Agents Interview Notes}
+\lhead{\small MCP / Skills / Harness}
+\cfoot{\thepage}
+
+% ----- Interview Q box -----
+\newtcolorbox{qbox}[1]{
+  colback=codebg, colframe=accent, fonttitle=\bfseries,
+  title={Interview Q: #1}, breakable, boxrule=0.6pt, arc=2pt
+}
+
+% ----- Key-point box -----
+\newtcolorbox{keybox}{
+  colback=white, colframe=accent!60, boxrule=0.6pt, arc=2pt, left=4pt, right=4pt
+}
+
+% ----- Analogy box -----
+\newtcolorbox{analogybox}[1]{
+  colback=cTool!6, colframe=cTool!70, fonttitle=\bfseries,
+  title={Relatable analogy: #1}, breakable, boxrule=0.6pt, arc=2pt
+}
+
+% ----- TikZ reusable styles -----
+\tikzset{
+  box/.style={rounded corners=3pt, draw, thick, align=center,
+    text=white, minimum height=10mm, minimum width=22mm, font=\small\bfseries,
+    drop shadow={shadow xshift=0.6pt, shadow yshift=-0.6pt, opacity=0.25}},
+  lbl/.style={font=\footnotesize\itshape, text=black!70},
+  flow/.style={-{Stealth[length=3mm]}, thick, draw=black!55},
+  flowback/.style={-{Stealth[length=3mm]}, thick, draw=black!55, dashed},
+}
+
+\begin{document}
+
+% ============== TITLE ==============
+\begin{titlepage}
+  \centering
+  \vspace*{2cm}
+  {\Huge\bfseries AI Agents: Concepts \& Implementation\par}
+  \vspace{0.5cm}
+  {\Large Interview Notes\par}
+  \vspace{0.3cm}
+  {\large Skills, Subskills, MCP Servers, Rules, Plugins, Agent Harness\par}
+  \vspace{2cm}
+  {\large Worked example: \texttt{build-monitor} MCP server\par}
+  \vfill
+  {\large Prepared as study/revision notes\par}
+  \vspace{1cm}
+  {\large \today\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ============== 0. MENTAL MODEL ==============
+\section{The Big Picture (Mental Model)}
+
+A modern AI agent is not just a large language model (LLM). It is an LLM placed
+inside a control loop with access to \textbf{tools}, \textbf{memory},
+\textbf{instructions}, and a \textbf{runtime} that executes its decisions. The
+terms below describe different layers of that system.
+
+\begin{analogybox}{think of a restaurant}
+Picture a restaurant kitchen. The \textbf{LLM is the chef} (decides what to
+cook). The \textbf{harness is the kitchen + head waiter} (takes the order, hands
+the chef ingredients, plates the result). \textbf{MCP servers are the suppliers}
+(fish market, butcher) that deliver raw ingredients. \textbf{Skills are recipes}
+(step-by-step know-how). \textbf{Subskills are sub-recipes} (how to make the
+sauce). \textbf{Rules are the kitchen policy} (``always wash hands'', ``no nuts'').
+A \textbf{plugin is a franchise starter-kit} that ships the suppliers, recipes,
+and policy together in one box.
+\end{analogybox}
+
+\begin{keybox}
+\textbf{One-line definitions:}
+\begin{itemize}[leftmargin=1.4em,nosep]
+  \item \textbf{Agent Harness} --- the runtime loop that drives the model (perceive $\rightarrow$ think $\rightarrow$ act $\rightarrow$ observe).
+  \item \textbf{MCP Server} --- a standardized way to expose tools/data/resources to an agent.
+  \item \textbf{Skill} --- a packaged capability (instructions + optional tools/scripts) the agent can invoke.
+  \item \textbf{Subskill} --- a smaller capability composed inside a larger skill.
+  \item \textbf{Rules} --- persistent instructions/guardrails that shape agent behavior.
+  \item \textbf{Plugins} --- bundled extensions (tools, skills, rules) distributed as one unit.
+\end{itemize}
+\end{keybox}
+
+\subsection{How the layers stack}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm]
+  % top: user
+  \node[box, fill=cUser, minimum width=120mm] (user) {USER / TASK};
+  % harness wraps everything
+  \node[box, fill=cHarness, minimum width=120mm, minimum height=14mm, below=of user] (harness)
+    {AGENT HARNESS \;(the loop)\\[1pt]
+     \footnotesize\mdseries context assembly $\rightarrow$ LLM $\rightarrow$ tool dispatch $\rightarrow$ observe $\rightarrow$ repeat};
+  % four pillars
+  \node[box, fill=cRules, below left=10mm and 30mm of harness, minimum width=24mm] (rules) {RULES\\[-1pt]\footnotesize\mdseries behavior};
+  \node[box, fill=cSkill, right=6mm of rules, minimum width=24mm] (skills) {SKILLS\\[-1pt]\footnotesize\mdseries capabilities};
+  \node[box, fill=cLLM, right=6mm of skills, minimum width=24mm] (plugins) {PLUGINS\\[-1pt]\footnotesize\mdseries bundles};
+  \node[box, fill=cMCP, right=6mm of plugins, minimum width=24mm] (mcp) {MCP\\[-1pt]\footnotesize\mdseries servers};
+  % external systems
+  \node[box, fill=cExt, below=34mm of harness, minimum width=120mm] (ext)
+    {External systems\;\footnotesize\mdseries (Jenkins, Bitbucket, DBs, APIs \dots)};
+  % arrows
+  \draw[flow] (user) -- (harness);
+  \draw[flow] (harness.south) -- (rules.north);
+  \draw[flow] (harness.south) -- (skills.north);
+  \draw[flow] (harness.south) -- (plugins.north);
+  \draw[flow] (harness.south) -- (mcp.north);
+  \draw[flow] (mcp.south) |- (ext.east);
+\end{tikzpicture}
+\caption{The harness is the brain-stem: it wraps the model and connects rules, skills, plugins, and MCP tools to the outside world.}
+\end{figure}
+
+% ============== 1. AGENT HARNESS ==============
+\section{Agent Harness}
+
+\subsection{Definition}
+The \textbf{agent harness} is the orchestration runtime that surrounds the LLM.
+The model itself is stateless and only produces text/tokens; the harness is the
+code that turns those tokens into real actions and feeds results back. It owns
+the \textbf{agent loop}.
+
+\subsection{The agent loop}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=16mm]
+  \node[box, fill=cUser] (task) {1. Task in};
+  \node[box, fill=cHarness, right=of task] (ctx) {2. Assemble\\context};
+  \node[box, fill=cLLM, right=of ctx] (llm) {3. LLM\\decides};
+  \node[box, fill=cTool, below=14mm of llm] (tool) {4. Run tool\\(dispatch)};
+  \node[box, fill=cHarness, left=of tool] (obs) {5. Observe\\result};
+  \node[box, fill=cUser, left=of obs] (done) {6. Final\\answer out};
+
+  \draw[flow] (task) -- (ctx);
+  \draw[flow] (ctx) -- (llm);
+  \draw[flow] (llm) -- node[lbl, right]{wants a tool} (tool);
+  \draw[flow] (tool) -- (obs);
+  \draw[flow] (obs) -- node[lbl, above]{feed back} (ctx.south);
+  \draw[flow] (llm.west) .. controls +(-1,1.4) and +(1,1.4) .. node[lbl, above]{is final?} (done.north);
+\end{tikzpicture}
+\caption{The agent loop. The model only \emph{decides}; the harness \emph{executes}, observes, and loops until a final answer or a stop condition.}
+\end{figure}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item \textbf{Context assembly} --- gather system prompt, rules, conversation
+        history, retrieved memory, and available tool schemas.
+  \item \textbf{Model call} --- send context to the LLM; receive either a final
+        answer or a request to call a tool.
+  \item \textbf{Tool dispatch} --- the harness parses the tool call, validates
+        arguments, executes it (e.g., calls your MCP server), and captures output.
+  \item \textbf{Observation} --- feed the tool result back into context.
+  \item \textbf{Loop / stop} --- repeat until the model produces a final answer or
+        a stop condition (max steps, budget, error) is hit.
+\end{enumerate}
+
+\subsection{Responsibilities of a good harness}
+\begin{itemize}[leftmargin=1.4em]
+  \item Context-window / token management and truncation.
+  \item Tool routing, argument validation, and error recovery.
+  \item Safety: permissions, sandboxing, approval gates for destructive actions.
+  \item State \& memory (short-term scratchpad, long-term store).
+  \item Observability: logging, tracing, cost/latency tracking.
+\end{itemize}
+
+\subsection{Minimal harness sketch (pseudo-Python)}
+\begin{lstlisting}[language=Python]
+def run_agent(task, tools, rules, max_steps=10):
+    messages = [system_prompt(rules), user(task)]
+    for _ in range(max_steps):
+        reply = llm(messages, tool_schemas=schemas(tools))
+        if reply.is_final:
+            return reply.text
+        # Model asked to call a tool
+        call = reply.tool_call
+        result = dispatch(tools, call.name, call.args)  # may hit an MCP server
+        messages.append(assistant_tool_call(call))
+        messages.append(tool_result(call.name, result))
+    raise StopIteration("max steps reached")
+\end{lstlisting}
+
+\begin{qbox}{Where does the LLM end and the harness begin?}
+The LLM only \emph{decides} what to do (it emits text or a structured tool-call
+request). The harness \emph{executes} that decision, manages state across turns,
+enforces rules, and decides when to stop. Without a harness, the model cannot
+take any real action.
+\end{qbox}
+
+% ============== 2. MCP SERVER ==============
+\section{MCP Server (Model Context Protocol)}
+
+\subsection{Definition}
+The \textbf{Model Context Protocol (MCP)} is an open standard (introduced by
+Anthropic) that defines \emph{how an agent talks to external capabilities}. An
+\textbf{MCP server} exposes three kinds of primitives to any MCP-compatible
+client (Cursor, Claude Desktop, etc.):
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Tools} --- callable functions the agent can invoke (with typed args).
+  \item \textbf{Resources} --- read-only data the agent can fetch (files, records).
+  \item \textbf{Prompts} --- reusable prompt templates the server offers.
+\end{itemize}
+
+\begin{keybox}
+\textbf{Why it matters:} Before MCP, every tool integration was bespoke. MCP is
+the ``USB-C port'' for agents: write a tool once as an MCP server and any MCP
+client can use it. It decouples \emph{who provides the capability} from
+\emph{who consumes it}.
+\end{keybox}
+
+\subsection{Architecture of your \texttt{build-monitor} server}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=14mm]
+  \node[box, fill=cHarness, minimum width=26mm] (cursor) {Cursor\\(MCP client)};
+  \node[box, fill=cMCP, right=20mm of cursor, minimum width=30mm] (mcp) {build-monitor\\\footnotesize\mdseries get\_build\_status()};
+  \node[box, fill=cExt, right=20mm of mcp, minimum width=26mm] (portal) {Build Portal\\(VM :5001)};
+  \node[box, fill=cTool, above right=8mm and 8mm of portal, minimum width=22mm] (jenkins) {Jenkins};
+  \node[box, fill=cTool, below right=8mm and 8mm of portal, minimum width=22mm] (bitbucket) {Bitbucket};
+
+  \draw[flow] (cursor) -- node[lbl, above]{tool call} node[lbl, below]{stdio / http} (mcp);
+  \draw[flow] (mcp) -- node[lbl, above]{POST} node[lbl, below]{/status-check} (portal);
+  \draw[flow] (portal) -- node[lbl, above, sloped]{api/json} (jenkins);
+  \draw[flow] (portal) -- node[lbl, below, sloped]{raw/pom.xml} (bitbucket);
+  \draw[flowback] (portal.south west) .. controls +(-1.2,-1.6) and +(1.2,-1.6) .. node[lbl,below]{one JSON result} (mcp.south east);
+\end{tikzpicture}
+\caption{Your MCP server talks \emph{only} to the Build Portal; the Build Portal fans out to Jenkins/Bitbucket and returns one combined JSON response. Smaller surface = safer.}
+\end{figure}
+
+\subsection{Transports}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{stdio} --- the client launches the server as a subprocess and talks
+        over stdin/stdout. Best for local tools; the client passes secrets via an
+        \texttt{env} block.
+  \item \textbf{streamable-http / SSE} --- the server runs independently and the
+        client connects by URL. Best for remote/shared servers.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=10mm]
+  % stdio
+  \node[lbl, font=\small\bfseries\itshape] (s1) {stdio (local): Cursor \emph{launches} the process};
+  \node[box, fill=cHarness, below=4mm of s1, xshift=-26mm, minimum width=24mm] (c1) {Cursor};
+  \node[box, fill=cMCP, right=24mm of c1, minimum width=24mm] (m1) {server.py};
+  \draw[flow] (c1) -- node[lbl, above]{stdin}(m1);
+  \draw[flowback] (m1.south west) -- node[lbl, below]{stdout} (c1.south east);
+  \node[lbl, below=2mm of c1, align=left, xshift=24mm] {env block in mcp.json $\rightarrow$ injected here};
+
+  % http
+  \node[lbl, font=\small\bfseries\itshape, below=20mm of s1] (s2) {streamable-http (shared): you \emph{host} it; Cursor connects by URL};
+  \node[box, fill=cHarness, below=4mm of s2, xshift=-26mm, minimum width=24mm] (c2) {Cursor};
+  \node[box, fill=cMCP, right=24mm of c2, minimum width=24mm] (m2) {running\\server};
+  \draw[flow] (c2) -- node[lbl, above]{HTTP :8000/mcp}(m2);
+  \node[lbl, below=2mm of c2, align=left, xshift=24mm] {env block ignored $\rightarrow$ secrets live in server's .env};
+\end{tikzpicture}
+\caption{Two transports, two places credentials come from. This is a classic interview gotcha.}
+\end{figure}
+
+\subsection{Worked example: defining the tool}
+\begin{lstlisting}[language=Python,caption={server.py --- defining the tool with FastMCP}]
+from mcp.server.fastmcp import FastMCP
+from app import config, service
+
+mcp = FastMCP(
+    "build-monitor",
+    host=config.mcp_host(),
+    port=config.mcp_port(),
+    streamable_http_path=config.mcp_path(),
+)
+
+@mcp.tool()
+def get_build_status(product: str, branch: str,
+                     job_names: list[str] | None = None) -> dict:
+    """Get latest build status and versions for a product's jobs on a branch."""
+    return service.get_build_status(product, branch, job_names)
+
+if __name__ == "__main__":
+    transport = config.transport()   # "stdio" or "streamable-http"
+    if transport == "stdio":
+        mcp.run()                    # Cursor launches & talks over stdin/stdout
+    else:
+        mcp.run(transport=transport) # You host it; Cursor connects by URL
+\end{lstlisting}
+
+\paragraph{Key design points illustrated by this server.}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{The docstring is the tool's interface to the model.} The LLM reads
+        the description and argument names to decide when/how to call it.
+  \item \textbf{Typed signature = the tool schema.} \texttt{product: str},
+        \texttt{branch: str}, \texttt{job\_names: list[str] | None} become the
+        JSON schema the harness validates against.
+  \item \textbf{Always return structured, safe output.} The service layer returns
+        \texttt{\{error, results: []\}} on failure so the agent always receives a
+        well-formed dict instead of an exception.
+  \item \textbf{Separation of concerns:} \texttt{config.py} (env),
+        \texttt{http\_client.py} (one POST helper), \texttt{service.py} (logic).
+  \item \textbf{Read-only by design} --- the only outbound request is a status-check
+        POST. Narrow scope = smaller attack surface.
+\end{itemize}
+
+\begin{lstlisting}[language=Python,caption={app/service.py --- safe, structured tool logic}]
+def get_build_status(product, branch, job_names=None):
+    user, token = config.jenkins_auth()
+    url = f"{config.build_portal_base_url()}/build/api/status-check"
+    body = {"product": product, "branch": branch,
+            "username": user, "password": token,
+            "selected_jobs": job_names or []}
+    status, data, err = post_json(url, body)
+    if status != 200 or data is None:
+        return {"product": product, "branch": branch,
+                "error": err or f"HTTP {status}", "results": []}
+    return {"product": product, "branch": branch, **data}
+\end{lstlisting}
+
+\subsection{How to build your own MCP server (recipe)}
+\begin{enumerate}[leftmargin=1.6em]
+  \item \texttt{pip install mcp} (or the FastMCP SDK).
+  \item Create a \texttt{FastMCP("name")} instance.
+  \item Decorate functions with \texttt{@mcp.tool()}; write model-facing docstrings.
+  \item Read secrets from environment variables (never hardcode).
+  \item Choose a transport (\texttt{stdio} for local, \texttt{http} for shared).
+  \item Register it in the client config (e.g.\ \texttt{mcp.json}).
+\end{enumerate}
+
+\begin{lstlisting}[language=json,caption={mcp.json --- registering the server (stdio)}]
+{
+  "mcpServers": {
+    "build-monitor": {
+      "command": "C:/.../.venv/Scripts/python.exe",
+      "args": ["C:/.../build-monitor-mcp/server.py"],
+      "env": { "MCP_TRANSPORT": "stdio",
+               "BUILD_PORTAL_BASE_URL": "http://your-vm:5001",
+               "JENKINS_USER": "u", "JENKINS_TOKEN": "t" }
+    }
+  }
+}
+\end{lstlisting}
+
+\begin{qbox}{stdio vs HTTP transport --- when do credentials come from where?}
+With \textbf{stdio}, the client launches the process, so the \texttt{env} block in
+\texttt{mcp.json} is injected into it. With \textbf{HTTP}, the server is already
+running independently, so the \texttt{env} block is \emph{ignored} --- credentials
+must live in the server's own environment (e.g.\ a \texttt{.env} file or shell).
+\end{qbox}
+
+% ============== 3. SKILLS ==============
+\section{Skills}
+
+\subsection{Definition}
+A \textbf{skill} is a self-contained, reusable capability that an agent can load
+on demand. In modern systems (e.g.\ Cursor / Claude ``Agent Skills''), a skill is
+typically a folder containing:
+\begin{itemize}[leftmargin=1.4em]
+  \item A \texttt{SKILL.md} (or manifest) with a \textbf{name} and
+        \textbf{description} of \emph{when} to use it.
+  \item Detailed \textbf{instructions / procedures} the agent should follow.
+  \item Optional \textbf{resources}: scripts, templates, reference files, tools.
+\end{itemize}
+
+\begin{keybox}
+\textbf{Progressive disclosure} is the core idea: the agent first sees only the
+short skill \emph{name + description}. It loads the full instructions \emph{only
+when the skill is relevant}. This keeps the context window small and the agent
+focused.
+\end{keybox}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=8mm]
+  \node[box, fill=cSkill, minimum width=40mm] (name) {Skill name + 1-line description\\\footnotesize\mdseries (always loaded --- tiny)};
+  \node[box, fill=cExt, below=10mm of name, minimum width=70mm, minimum height=16mm] (full)
+    {Full instructions, steps, scripts, templates\\\footnotesize\mdseries (loaded ONLY when relevant)};
+  \draw[flow] (name) -- node[lbl, right]{task matches? then expand} (full);
+\end{tikzpicture}
+\caption{Progressive disclosure: cheap to keep many skills around because only the matching one's full body enters context.}
+\end{figure}
+
+\subsection{Skill vs Tool vs MCP --- a crucial distinction}
+\begin{longtable}{p{2.6cm} p{5cm} p{5cm}}
+\toprule
+\textbf{Concept} & \textbf{What it is} & \textbf{Analogy} \\
+\midrule
+Tool (MCP) & A single callable function with a typed signature. & A single button. \\
+Skill & Instructions + know-how (\emph{how} to do a multi-step task), possibly using several tools. & A recipe / playbook. \\
+MCP Server & A hosted bundle of tools/resources. & A toolbox you plug in. \\
+\bottomrule
+\end{longtable}
+A tool says \emph{``you can do X.''} A skill says \emph{``here is how and when to
+do the whole job X, step by step.''}
+
+\subsection{Example skill manifest}
+\begin{lstlisting}[caption={SKILL.md --- a build-monitoring skill that uses your MCP tool}]
+---
+name: build-health-check
+description: Use when asked to check whether a product's branch builds are
+  green before a release. Summarizes failing jobs and version drift.
+---
+
+# Build Health Check
+
+## When to use
+The user asks "is X green on branch Y?", "can we release?", or mentions
+build status / version drift.
+
+## Steps
+1. Call the `get_build_status` MCP tool with the product and branch.
+2. Group results by `status`; highlight any FAILURE or BUILDING jobs.
+3. Compare `built_version` vs `bom_version` to flag version drift.
+4. Produce a short verdict: GREEN / NOT READY, with the failing job_names
+   and their build_url links.
+
+## Output format
+- Verdict line
+- Table of problem jobs (job_name, status, build_url)
+\end{lstlisting}
+
+\subsection{Why skills exist}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Context efficiency} --- load knowledge only when needed.
+  \item \textbf{Reusability} --- package expertise once, reuse across tasks.
+  \item \textbf{Consistency} --- the agent follows the same vetted procedure every time.
+  \item \textbf{Composability} --- skills can call tools and other skills.
+\end{itemize}
+
+% ============== 4. SUBSKILLS ==============
+\section{Subskills}
+
+\subsection{Definition}
+A \textbf{subskill} is a smaller, focused capability nested inside (or invoked by)
+a larger skill. Subskills let you decompose a complex skill into manageable,
+independently reusable pieces --- the same way functions decompose a program.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=10mm]
+  \node[box, fill=cSkill, minimum width=44mm] (parent) {Skill: build-health-check};
+  \node[box, fill=cTool, below=12mm of parent, xshift=-46mm, minimum width=26mm] (a) {Subskill A\\fetch-status};
+  \node[box, fill=cTool, below=12mm of parent, minimum width=26mm] (b) {Subskill B\\detect-drift};
+  \node[box, fill=cTool, below=12mm of parent, xshift=46mm, minimum width=26mm] (c) {Subskill C\\format-report};
+  \draw[flow] (parent) -- (a);
+  \draw[flow] (parent) -- (b);
+  \draw[flow] (parent) -- (c);
+  \draw[flow] (a) -- node[lbl,above]{then} (b);
+  \draw[flow] (b) -- node[lbl,above]{then} (c);
+  % reuse hint
+  \node[box, fill=cLLM, right=14mm of c, minimum width=26mm] (other) {Skill:\\release-notes};
+  \draw[flowback, draw=cLLM] (other) -- node[lbl,above]{reuses B} (b);
+\end{tikzpicture}
+\caption{A skill orchestrates subskills (A$\to$B$\to$C). Subskills are reusable: another skill can borrow ``detect-drift'' without rewriting it.}
+\end{figure}
+
+\begin{keybox}
+\textbf{Skill vs Subskill} is about \emph{granularity and composition}, not a
+hard technical boundary. A subskill is just a skill scoped to be a building block
+of a larger one. Think: a skill is a chapter; subskills are its sections.
+\end{keybox}
+
+\begin{qbox}{Why split a skill into subskills?}
+Separation of concerns, reuse, and testability. Smaller units are easier to
+verify, easier to load selectively (progressive disclosure), and can be shared
+across multiple parent skills --- the same engineering benefits as breaking a
+large function into smaller ones.
+\end{qbox}
+
+% ============== 5. RULES ==============
+\section{Rules}
+
+\subsection{Definition}
+\textbf{Rules} are persistent instructions that shape how an agent behaves
+\emph{across tasks} --- coding standards, tone, safety constraints, project
+conventions. Unlike a one-off prompt, rules are injected into context
+automatically (always, or conditionally based on file patterns / context).
+
+\subsection{Types of rules (Cursor model)}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Always} --- injected into every request (global guardrails).
+  \item \textbf{Auto-attached} --- included when a matching file/glob is in context
+        (e.g.\ apply Python conventions only to \texttt{*.py}).
+  \item \textbf{Agent-requested} --- the agent pulls them in when relevant.
+  \item \textbf{Manual} --- referenced explicitly by the user.
+\end{itemize}
+
+\subsection{Example rule}
+\begin{lstlisting}[caption={.cursor/rules/mcp-style.mdc}]
+---
+description: Conventions for editing the build-monitor MCP server
+globs: ["app/**/*.py", "server.py"]
+alwaysApply: false
+---
+
+- Keep tools read-only; never add write/delete operations without approval.
+- Tool functions MUST return a dict; on error return {error, results: []}.
+- Read all secrets from environment via app/config.py; never hardcode.
+- Write tool docstrings for the model: state when to use it and what it returns.
+- Keep layers separate: config (env), http_client (I/O), service (logic).
+\end{lstlisting}
+
+\subsection{Rules vs Skills --- don't confuse them}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Rules} = \emph{how to behave} (constraints, style, always-on guardrails).
+  \item \textbf{Skills} = \emph{how to do a specific job} (procedures, loaded on demand).
+\end{itemize}
+
+\begin{qbox}{Rules vs system prompt --- what's the difference?}
+The system prompt is the base, built-in instruction set of the agent. Rules are
+\emph{user/project-defined} layers added on top, often scoped (per repo, per file
+type) and version-controlled with the project so the whole team shares them.
+\end{qbox}
+
+% ============== 6. PLUGINS ==============
+\section{Plugins}
+
+\subsection{Definition}
+A \textbf{plugin} is a distributable bundle that packages one or more agent
+extensions --- typically some combination of \textbf{tools (MCP servers)},
+\textbf{skills}, \textbf{rules}, \textbf{hooks}, and \textbf{commands} --- so they
+can be installed as a single unit. Plugins are the \emph{packaging \& distribution}
+layer.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=6mm]
+  \node[box, fill=cMCP, minimum width=26mm] (mcp) {MCP server\\\footnotesize\mdseries tools};
+  \node[box, fill=cSkill, right=of mcp, minimum width=26mm] (sk) {Skills\\\footnotesize\mdseries know-how};
+  \node[box, fill=cRules, right=of sk, minimum width=26mm] (ru) {Rules\\\footnotesize\mdseries behavior};
+  \node[box, fill=cLLM, right=of ru, minimum width=26mm] (hk) {Hooks /\\commands};
+  \begin{scope}[on background layer]
+    \node[draw, thick, dashed, rounded corners=5pt, fill=cTool!8,
+          fit=(mcp)(sk)(ru)(hk), inner sep=8mm, label={[font=\bfseries]above:PLUGIN (one install)}] {};
+  \end{scope}
+\end{tikzpicture}
+\caption{A plugin is the box around the parts: install once, get the tools, the skills, the rules, and the hooks together.}
+\end{figure}
+
+\subsection{Example: packaging the build monitor as a plugin}
+\begin{lstlisting}[caption={Plugin layout}]
+build-monitor-plugin/
+|-- plugin.json            # manifest: name, version, what it provides
+|-- mcp/
+|   `-- build-monitor/  # the MCP server (server.py, app/)
+|-- skills/
+|   `-- build-health-check/SKILL.md
+|-- rules/
+|   `-- mcp-style.mdc
+`-- README.md
+\end{lstlisting}
+Installing this one plugin gives a user the tool, the skill that uses it, and the
+rules that govern edits to it --- all at once.
+
+\begin{qbox}{Plugin vs MCP server --- aren't they the same?}
+No. An MCP server provides \emph{tools}. A plugin is a \emph{bundle} that may
+include one or more MCP servers \emph{plus} skills, rules, and hooks. MCP server =
+one ingredient; plugin = the full meal kit.
+\end{qbox}
+
+% ============== 7. HOW IT ALL FITS ==============
+\section{How Everything Fits Together (End-to-End)}
+
+Scenario: \emph{``Is \texttt{nwp} green on \texttt{develop}? Can we release?''}
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[node distance=12mm]
+  \node[box, fill=cUser, minimum width=24mm] (user) {USER};
+  \node[box, fill=cHarness, right=18mm of user, minimum width=30mm] (harness) {HARNESS\\\footnotesize\mdseries +rules +skill};
+  \node[box, fill=cLLM, right=18mm of harness, minimum width=24mm] (llm) {LLM};
+  \node[box, fill=cMCP, below=14mm of harness, minimum width=34mm] (mcp) {MCP: get\_build\_status};
+  \node[box, fill=cExt, below=12mm of mcp, minimum width=34mm] (ext) {Build Portal $\to$ Jenkins/Bitbucket};
+
+  \draw[flow] (user) -- node[lbl,above]{task} (harness);
+  \draw[flow] (harness) -- node[lbl,above]{context} (llm);
+  \draw[flowback] (llm) -- node[lbl,below]{call tool} (harness);
+  \draw[flow] (harness) -- node[lbl,right]{dispatch} (mcp);
+  \draw[flow] (mcp) -- (ext);
+  \draw[flowback] (ext) -- node[lbl,right]{JSON} (mcp);
+  \draw[flowback] (mcp) -- node[lbl,left]{result} (harness);
+  \draw[flow] (harness.north) .. controls +(0,1.2) and +(0,1.2) .. node[lbl,above]{verdict} (user.north);
+\end{tikzpicture}
+\caption{End-to-end: rules + skill shape the model, the model asks for a tool, the harness runs the MCP server, and the verdict flows back. A plugin could ship all of this together.}
+\end{figure}
+
+\begin{enumerate}[leftmargin=1.6em]
+  \item The \textbf{harness} assembles context: system prompt + \textbf{rules}
+        (read-only, output conventions) + the user task.
+  \item The harness sees the task matches the \texttt{build-health-check}
+        \textbf{skill} description and loads its full instructions
+        (progressive disclosure).
+  \item Following the skill (and its \textbf{subskills}), the model decides to call
+        the \texttt{get\_build\_status} \textbf{tool} exposed by the
+        \textbf{MCP server}.
+  \item The harness dispatches the call over the chosen \textbf{transport}; the MCP
+        server hits the Build Portal $\rightarrow$ Jenkins/Bitbucket and returns a dict.
+  \item The harness feeds the result back; the model formats a verdict per the
+        skill's output format and the rules.
+  \item All of the above could have been installed together as one \textbf{plugin}.
+\end{enumerate}
+
+% ============== 8. QUICK REVISION ==============
+\section{Quick Revision Cheat-Sheet}
+
+\begin{longtable}{p{2.6cm} p{5.2cm} p{4.8cm}}
+\toprule
+\textbf{Term} & \textbf{One-liner} & \textbf{Key interview hook} \\
+\midrule
+Agent Harness & Runtime loop driving the LLM. & LLM decides, harness executes. \\
+MCP Server & Standard way to expose tools/resources. & ``USB-C for agents.'' \\
+Tool & One typed, callable function. & Docstring = model-facing interface. \\
+Skill & Loadable procedure / know-how. & Progressive disclosure. \\
+Subskill & A skill used as a building block. & Granularity \& reuse. \\
+Rules & Persistent behavior/guardrails. & ``How to behave'' vs ``how to do.'' \\
+Plugin & Bundle of tools+skills+rules. & Packaging \& distribution layer. \\
+\bottomrule
+\end{longtable}
+
+\subsection*{High-frequency interview questions}
+\begin{enumerate}[leftmargin=1.6em]
+  \item Explain the agent loop. Where does the model stop and the harness start?
+  \item What problem does MCP solve, and what are its three primitives?
+  \item Difference between a tool, a skill, and a plugin?
+  \item What is progressive disclosure and why does it matter for context windows?
+  \item stdio vs HTTP transport --- security and credential implications?
+  \item How do rules differ from the system prompt and from skills?
+  \item How would you design a read-only, safe MCP tool? (cite the
+        \texttt{\{error, results: []\}} pattern, env-based secrets, narrow scope).
+\end{enumerate}
+
+\vfill
+\begin{center}\small Notes grounded in the \texttt{build-monitor} MCP server.\end{center}
+
+\end{document}

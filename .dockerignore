@@ -1,0 +1,15 @@
+# Build output (the image builds the jar itself).
+target/
+
+# Secrets are passed at runtime via --env-file / compose, not baked in.
+.env
+
+# VCS and editor noise.
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Docs / notes that don't belong in the image.
+README.md
+ai_agents_notes.tex

@@ -1,0 +1,618 @@
+\documentclass[11pt,a4paper]{article}
+
+% ------------------------------------------------------------------
+% Packages
+% ------------------------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{listings}
+\usepackage{tikz}
+\usepackage{booktabs}
+\usepackage{tcolorbox}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit,backgrounds,calc}
+
+% ------------------------------------------------------------------
+% Colours
+% ------------------------------------------------------------------
+\definecolor{accent}{HTML}{2A6FDB}
+\definecolor{accent2}{HTML}{17A398}
+\definecolor{warn}{HTML}{C0392B}
+\definecolor{codebg}{HTML}{F5F7FA}
+\definecolor{codekw}{HTML}{8E44AD}
+\definecolor{codestr}{HTML}{27AE60}
+\definecolor{codecom}{HTML}{7F8C8D}
+\definecolor{boxgrey}{HTML}{ECEFF4}
+\definecolor{fence}{HTML}{D6EAF8}
+\definecolor{vmcol}{HTML}{FCF3CF}
+\definecolor{laptop}{HTML}{D5F5E3}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=accent,
+  urlcolor=accent2,
+  citecolor=accent
+}
+
+% ------------------------------------------------------------------
+% Code listing style
+% ------------------------------------------------------------------
+\lstdefinestyle{base}{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{codekw}\bfseries,
+  stringstyle=\color{codestr},
+  commentstyle=\color{codecom}\itshape,
+  numbers=left,
+  numberstyle=\tiny\color{codecom},
+  numbersep=8pt,
+  frame=single,
+  rulecolor=\color{boxgrey},
+  framesep=6pt,
+  breaklines=true,
+  showstringspaces=false,
+  tabsize=2,
+  captionpos=b,
+}
+\lstdefinelanguage{yaml}{
+  keywords={true,false,null},
+  comment=[l]{\#},
+  morestring=[b]",
+}
+\lstdefinelanguage{dockerfile}{
+  keywords={FROM,WORKDIR,COPY,RUN,EXPOSE,ENTRYPOINT,ENV,CMD,AS},
+  comment=[l]{\#},
+  morestring=[b]",
+}
+
+% Custom callout box
+\newtcolorbox{note}[1][Note]{
+  colback=boxgrey,colframe=accent,fonttitle=\bfseries,
+  title=#1,boxrule=0.6pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+\newtcolorbox{warnbox}[1][Important]{
+  colback=red!4,colframe=warn,fonttitle=\bfseries,
+  title=#1,boxrule=0.6pt,arc=2pt,left=6pt,right=6pt,top=4pt,bottom=4pt}
+
+% ------------------------------------------------------------------
+% Title
+% ------------------------------------------------------------------
+\title{\textbf{Build Monitor}\\[4pt]
+\large A Single-Tool MCP Server --- From Basics to Advanced}
+\author{Documentation \& Architecture Guide}
+\date{\today}
+
+\begin{document}
+\maketitle
+\begin{center}
+\fbox{\parbox{0.9\textwidth}{\centering\small
+A read-only Model Context Protocol (MCP) server that lets Cursor fetch Jenkins
+build status through the Build Portal site. This guide explains the idea, the
+networking, Docker, and the Java/Spring~AI implementation --- assuming no prior
+knowledge.}}
+\end{center}
+
+\tableofcontents
+\newpage
+
+% ==================================================================
+\section{Introduction: What problem are we solving?}
+% ==================================================================
+Developers constantly ask: \emph{``Did my build pass? What version is on
+\texttt{develop}?''} Normally you open Jenkins, hunt for the job, and read the
+status. This project lets you ask that question \textbf{directly inside Cursor}:
+
+\begin{quote}
+\itshape ``Use \texttt{get\_build\_status} for nwp on develop.''
+\end{quote}
+
+Cursor talks to our small server, which asks the \textbf{Build Portal} site, which in
+turn queries Jenkins/Bitbucket and returns a tidy answer.
+
+\subsection{What is MCP (Model Context Protocol)?}
+MCP is a standard way for an AI tool (like Cursor) to call external
+\emph{tools}. Think of it as a \textbf{universal power socket}: the AI is the
+appliance, your server is the socket, and MCP is the shape of the plug that lets
+them connect no matter who built them.
+
+\begin{itemize}[leftmargin=1.4em]
+  \item A \textbf{tool} is just a function the AI can call (here:
+  \texttt{get\_build\_status}).
+  \item The AI decides \emph{when} to call it and with \emph{what} arguments.
+  \item Our server runs the function and returns structured data.
+\end{itemize}
+
+% ==================================================================
+\section{High-level architecture}
+% ==================================================================
+The whole system is a chain of four players. Our server is the small middle
+piece; it only ever talks to the Build Portal.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  node distance=10mm,
+  box/.style={rectangle,rounded corners=3pt,draw=accent,thick,
+    minimum width=26mm,minimum height=12mm,align=center,fill=laptop},
+  srv/.style={box,fill=fence},
+  ext/.style={box,fill=vmcol},
+  arr/.style={-{Stealth[length=3mm]},thick,accent}]
+
+  \node[box] (cursor) {\textbf{Cursor}\\(your laptop)};
+  \node[srv,right=18mm of cursor] (mcp) {\textbf{MCP server}\\(this project)};
+  \node[ext,right=18mm of mcp] (portal) {\textbf{Build Portal}\\(VM :5000)};
+  \node[ext,below=12mm of portal] (jenkins) {\textbf{Jenkins}\\/ Bitbucket};
+
+  \draw[arr] (cursor) -- node[above,font=\scriptsize]{MCP/HTTP} (mcp);
+  \draw[arr] (mcp) -- node[above,font=\scriptsize,align=center]{POST\\status-check} (portal);
+  \draw[arr] (portal) -- node[right,font=\scriptsize]{api/json} (jenkins);
+\end{tikzpicture}
+\caption{End-to-end flow. Each arrow is a network call.}
+\end{figure}
+
+\begin{note}
+The MCP server \textbf{never} talks to Jenkins directly. It hands the request to
+the Build Portal, which does the Jenkins/Bitbucket work. This keeps our server tiny:
+one outbound \texttt{POST}.
+\end{note}
+
+% ==================================================================
+\section{Networking fundamentals}
+% ==================================================================
+To run anywhere (laptop, VM, container) you must understand three addresses.
+
+\subsection{\texttt{127.0.0.1} --- ``myself''}
+\texttt{127.0.0.1} (nickname \texttt{localhost}) always means \textbf{this same
+computer}. A message sent there never leaves the machine --- like posting a
+letter to your own home address.
+
+\subsection{\texttt{0.0.0.0} --- ``accept from anywhere''}
+When a \emph{server} listens on \texttt{0.0.0.0}, it says ``I will accept
+visitors arriving on any network interface.'' This is required inside a
+container so outside clients can reach it.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  lbl/.style={font=\small,align=center},
+  good/.style={-{Stealth[length=2.5mm]},thick,accent2},
+  bad/.style={-{Stealth[length=2.5mm]},thick,warn,dashed}]
+
+  % listening on 127.0.0.1
+  \node[draw,thick,rounded corners,fill=fence,minimum width=34mm,minimum height=16mm] (a) {server on \texttt{127.0.0.1}};
+  \node[lbl,below=2mm of a] {Only insiders can reach it};
+  \node[circle,draw,fill=laptop,left=16mm of a] (in1) {in};
+  \node[circle,draw,fill=red!10,above=8mm of a] (out1) {out};
+  \draw[good] (in1) -- (a);
+  \draw[bad] (out1) -- (a);
+
+  % listening on 0.0.0.0
+  \node[draw,thick,rounded corners,fill=fence,minimum width=34mm,minimum height=16mm,right=42mm of a] (b) {server on \texttt{0.0.0.0}};
+  \node[lbl,below=2mm of b] {Outsiders can reach it too};
+  \node[circle,draw,fill=laptop,left=16mm of b] (in2) {in};
+  \node[circle,draw,fill=laptop,above=8mm of b] (out2) {out};
+  \draw[good] (in2) -- (b);
+  \draw[good] (out2) -- (b);
+\end{tikzpicture}
+\caption{Listening address decides who is allowed in. Dashed red = blocked.}
+\end{figure}
+
+\subsection{Ports --- the ``door number''}
+A machine has one address but many \textbf{ports} (doors). Our server uses port
+\textbf{8000}. The full address \texttt{http://127.0.0.1:8000/sse} =
+\emph{which machine} + \emph{which door} + \emph{which room (path)}.
+
+% ==================================================================
+\section{Docker and port mapping}
+% ==================================================================
+A \textbf{container} is a self-contained box that already has Java and our code.
+It runs the same everywhere. But the server inside the box is isolated --- we
+must connect a door from the outside world to a door inside the box. That is
+\textbf{port mapping}.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  host/.style={draw,thick,rounded corners,fill=laptop,minimum width=70mm,minimum height=38mm},
+  cont/.style={draw,thick,rounded corners,fill=fence,minimum width=42mm,minimum height=22mm},
+  port/.style={circle,draw,thick,fill=white,minimum size=8mm,font=\scriptsize},
+  arr/.style={-{Stealth[length=3mm]},very thick,accent}]
+
+  \node[host,label=above:{\textbf{Host machine (laptop / VM)}}] (host) {};
+  \node[cont,label=above:{\scriptsize container}] (cont) at ($(host.center)+(12mm,-4mm)$) {server\\listens \texttt{0.0.0.0:8000}};
+  \node[port] (hp) at ($(host.west)+(8mm,4mm)$) {8000};
+  \node[port] (cp) at (cont.west) {8000};
+
+  \node[left=12mm of hp,font=\small,align=center] (out) {Cursor\\knocks here};
+  \draw[arr] (out) -- (hp);
+  \draw[arr] (hp) -- node[above,font=\scriptsize]{maps} (cp);
+\end{tikzpicture}
+\caption{\texttt{ports: "8000:8000"} = host port (left) $\rightarrow$ container
+port (right). The left side is the door outsiders use.}
+\end{figure}
+
+\begin{note}
+Reading \texttt{"8000:8000"}: the \textbf{left} is the host (outside) port; the
+\textbf{right} is the container (inside) port. If you change the left to
+\texttt{9000} (\texttt{"9000:8000"}), clients connect to \texttt{9000} but the
+server inside still uses \texttt{8000}.
+\end{note}
+
+% ==================================================================
+\section{The request lifecycle}
+% ==================================================================
+Following one question from Cursor all the way to Jenkins and back:
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  actor/.style={draw,thick,rounded corners,fill=boxgrey,minimum width=22mm,minimum height=8mm,font=\small},
+  line/.style={thick,gray},
+  msg/.style={-{Stealth[length=2.5mm]},thick,accent,font=\scriptsize},
+  ret/.style={-{Stealth[length=2.5mm]},thick,accent2,dashed,font=\scriptsize}]
+
+  \node[actor] (c) {Cursor};
+  \node[actor,right=18mm of c] (s) {MCP server};
+  \node[actor,right=18mm of s] (f) {Build Portal};
+  \node[actor,right=18mm of f] (j) {Jenkins};
+
+  \foreach \n in {c,s,f,j} \draw[line] (\n.south) -- ++(0,-4.2);
+
+  \coordinate (c0) at ($(c.south)+(0,-0.6)$);
+  \coordinate (s0) at ($(s.south)+(0,-0.6)$);
+  \coordinate (s1) at ($(s.south)+(0,-1.4)$);
+  \coordinate (f1) at ($(f.south)+(0,-1.4)$);
+  \coordinate (f2) at ($(f.south)+(0,-2.2)$);
+  \coordinate (j2) at ($(j.south)+(0,-2.2)$);
+  \coordinate (j3) at ($(j.south)+(0,-3.0)$);
+  \coordinate (f3) at ($(f.south)+(0,-3.0)$);
+  \coordinate (f4) at ($(f.south)+(0,-3.6)$);
+  \coordinate (s4) at ($(s.south)+(0,-3.6)$);
+  \coordinate (s5) at ($(s.south)+(0,-4.0)$);
+  \coordinate (c5) at ($(c.south)+(0,-4.0)$);
+
+  \draw[msg] (c0) -- node[above]{get\_build\_status} (s0);
+  \draw[msg] (s1) -- node[above]{POST status-check} (f1);
+  \draw[msg] (f2) -- node[above]{GET api/json} (j2);
+  \draw[ret] (j3) -- node[below]{build data} (f3);
+  \draw[ret] (f4) -- node[below]{JSON result} (s4);
+  \draw[ret] (s5) -- node[below]{tool result} (c5);
+\end{tikzpicture}
+\caption{Solid = request (out), dashed = response (back). Two real hops:
+Cursor$\rightarrow$server and server$\rightarrow$Build Portal.}
+\end{figure}
+
+\begin{note}[Debugging tip]
+If something breaks it is almost always one of the two hops. Check them one at a
+time: (1) can Cursor reach the server's port? (2) can the server reach
+\texttt{BUILD\_PORTAL\_BASE\_URL}?
+\end{note}
+
+% ==================================================================
+\section{The implementation (Java + Spring AI)}
+% ==================================================================
+The project is a Spring Boot application using Spring~AI's MCP server starter.
+It is intentionally tiny: three Java files plus configuration.
+
+\subsection{Project layout}
+\begin{lstlisting}[style=base]
+build-monitor-mcp/
+|-- pom.xml                       # Maven build (Spring Boot + Spring AI)
+|-- Dockerfile                    # build jar -> run on JRE
+|-- docker-compose.yml            # build + run, port 8000
+|-- .env                          # BUILD_PORTAL_BASE_URL, JENKINS_*, HTTP_VERIFY_SSL
+`-- src/main/
+    |-- java/com/example/buildmonitor/
+    |   |-- BuildMonitorApplication.java     # startup + tool registration
+    |   |-- BuildPortalProperties.java       # config (env-backed)
+    |   `-- BuildStatusService.java          # the @Tool: get_build_status
+    `-- resources/application.yml            # port + MCP endpoints
+\end{lstlisting}
+
+\subsection{Startup and tool registration}
+The \texttt{@Bean} below scans \texttt{BuildStatusService} for \texttt{@Tool}
+methods and exposes them over MCP.
+
+\begin{lstlisting}[style=base,language=Java]
+@SpringBootApplication
+@EnableConfigurationProperties(BuildPortalProperties.class)
+public class BuildMonitorApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(BuildMonitorApplication.class, args);
+    }
+    @Bean
+    public ToolCallbackProvider buildTools(BuildStatusService service) {
+        return MethodToolCallbackProvider.builder()
+                .toolObjects(service).build();
+    }
+}
+\end{lstlisting}
+
+\subsection{The tool itself}
+A plain method annotated with \texttt{@Tool}. The description and parameter docs
+are what the AI reads to decide how to call it.
+
+\begin{lstlisting}[style=base,language=Java]
+@Tool(name = "get_build_status",
+      description = "Get latest build status and versions for a "
+              + "product's jobs on a branch ...")
+public Map<String,Object> getBuildStatus(
+        @ToolParam(description = "Product name, e.g. \"nwp\".") String product,
+        @ToolParam(description = "Branch name, e.g. \"develop\".") String branch,
+        @ToolParam(required = false,
+            description = "Optional job names; omit for all.") List<String> jobNames) {
+    // build JSON body, POST to the Build Portal /build/api/status-check, return result
+}
+\end{lstlisting}
+
+\subsection{Configuration (environment-backed)}
+\texttt{application.yml} reads the same environment variables you set in
+\texttt{.env}, so secrets stay out of the code and the image.
+
+\begin{lstlisting}[style=base,language=yaml]
+server:
+  address: 0.0.0.0      # accept from outside the container
+  port: 8000
+spring:
+  ai:
+    mcp:
+      server:
+        name: build-monitor
+        sse-endpoint: /sse
+build-portal:
+  base-url: ${BUILD_PORTAL_BASE_URL:http://build-portal-host.internal:5000}
+  jenkins-user: ${JENKINS_USER:}
+  jenkins-token: ${JENKINS_TOKEN:}
+  verify-ssl: ${HTTP_VERIFY_SSL:false}
+\end{lstlisting}
+
+% ==================================================================
+\section{How to author (build) a new tool}
+% ==================================================================
+Adding a tool is deliberately simple: you write an ordinary Java method,
+annotate it, and Spring~AI exposes it automatically. There is no manual
+registry to edit --- \texttt{MethodToolCallbackProvider} scans the service bean
+for every \texttt{@Tool} method at startup.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  step/.style={draw,thick,rounded corners,fill=fence,minimum width=27mm,
+    minimum height=12mm,align=center,font=\small},
+  arr/.style={-{Stealth[length=3mm]},thick,accent}]
+  \node[step] (s1) {1. Write a\\Java method};
+  \node[step,right=10mm of s1] (s2) {2. Add \texttt{@Tool}\\+ \texttt{@ToolParam}};
+  \node[step,right=10mm of s2] (s3) {3. Rebuild\\(jar / image)};
+  \node[step,right=10mm of s3] (s4) {4. Reload MCP\\in Cursor};
+  \draw[arr] (s1) -- (s2);
+  \draw[arr] (s2) -- (s3);
+  \draw[arr] (s3) -- (s4);
+\end{tikzpicture}
+\caption{The four steps to add a new tool. Registration is automatic.}
+\end{figure}
+
+\subsection{Step 1 --- Write the method}
+Put it on a Spring bean (a \texttt{@Service}, \texttt{@Component}, or
+\texttt{@Configuration}). The return value can be any type Spring~AI can turn
+into JSON (a \texttt{Map}, a record, a POJO, a \texttt{List}, etc.).
+
+\subsection{Step 2 --- Annotate it}
+\begin{itemize}[leftmargin=1.4em]
+  \item \texttt{@Tool(name, description)} --- the AI reads the \emph{description}
+  to decide when to call it, so write it clearly.
+  \item \texttt{@ToolParam(description, required)} --- documents each argument.
+  Use \texttt{required = false} for optional ones.
+\end{itemize}
+
+\textbf{Example: adding a second tool} that lists the products the Build Portal knows
+about. It lives in the same \texttt{BuildStatusService} (or a new bean):
+
+\begin{lstlisting}[style=base,language=Java]
+@Tool(name = "list_products",
+      description = "List the product names that the Build Portal can report on.")
+public List<String> listProducts() {
+    return restClient.get()
+            .uri(props.getBaseUrl() + "/build/api/products")
+            .retrieve()
+            .body(new ParameterizedTypeReference<List<String>>() {});
+}
+\end{lstlisting}
+
+\subsection{Step 3 --- Register (automatic)}
+Nothing to do. Because the bean is already passed to the provider, the new
+\texttt{@Tool} is picked up on the next startup:
+
+\begin{lstlisting}[style=base,language=Java]
+@Bean
+public ToolCallbackProvider buildTools(BuildStatusService service) {
+    return MethodToolCallbackProvider.builder()
+            .toolObjects(service)   // every @Tool on this bean is exposed
+            .build();
+}
+\end{lstlisting}
+
+\begin{note}
+If you create a \emph{new} bean for your tools, add it to \texttt{.toolObjects(...)}
+as another argument, e.g. \texttt{.toolObjects(buildService, productService)}.
+\end{note}
+
+\subsection{Step 4 --- Rebuild and reload}
+Rebuild so the running server has the new code, then reload MCP in Cursor:
+
+\begin{lstlisting}[style=base]
+docker compose up -d --build   # or: mvn spring-boot:run
+\end{lstlisting}
+
+\subsection{Good practices for tool design}
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Describe like a human would} --- the description is the AI's only
+  hint about purpose; vague text leads to misuse.
+  \item \textbf{Keep tools focused} --- one clear job per tool.
+  \item \textbf{Return structured data} --- maps/records serialize to clean JSON.
+  \item \textbf{Fail soft} --- catch errors and return an \texttt{error} field
+  instead of throwing, so the AI always gets a usable answer (as
+  \texttt{get\_build\_status} does).
+  \item \textbf{Stay read-only} unless you intend side effects.
+\end{itemize}
+
+% ==================================================================
+\section{Building and running}
+% ==================================================================
+\subsection{With Docker (recommended)}
+The \texttt{Dockerfile} uses two stages: build the jar with Maven, then run it
+on a small JRE image.
+
+\begin{lstlisting}[style=base,language=dockerfile]
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /app
+COPY pom.xml .
+RUN mvn -q -B dependency:go-offline
+COPY src ./src
+RUN mvn -q -B clean package -DskipTests
+
+FROM eclipse-temurin:17-jre
+WORKDIR /app
+COPY --from=build /app/target/build-monitor-mcp-1.0.0.jar app.jar
+EXPOSE 8000
+ENTRYPOINT ["java","-jar","app.jar"]
+\end{lstlisting}
+
+\begin{lstlisting}[style=base]
+docker compose up -d --build   # build image + start container
+docker compose logs -f         # watch it start
+\end{lstlisting}
+
+\subsection{Without Docker}
+\begin{lstlisting}[style=base]
+mvn spring-boot:run
+\end{lstlisting}
+
+\subsection{Connect Cursor}
+Add to \texttt{\%USERPROFILE\%\textbackslash.cursor\textbackslash mcp.json}:
+\begin{lstlisting}[style=base]
+{
+  "mcpServers": {
+    "build-monitor": { "url": "http://127.0.0.1:8000/sse" }
+  }
+}
+\end{lstlisting}
+
+\begin{note}
+Spring~AI serves the MCP endpoint over \textbf{SSE} at \texttt{/sse} (the Python
+version used \texttt{/mcp}). Use the host's real IP instead of
+\texttt{127.0.0.1} when the container runs on another machine.
+\end{note}
+
+% ==================================================================
+\section{Advanced: sharing across the corporate network}
+% ==================================================================
+Run the container \textbf{once} on a shared, always-on VM. Everyone on the
+corporate network points their Cursor at that VM's address --- no install needed.
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  fence/.style={draw=accent,very thick,rounded corners,fill=fence,inner sep=8mm},
+  m/.style={draw,thick,rounded corners,fill=laptop,minimum width=20mm,minimum height=9mm,font=\small,align=center},
+  vm/.style={draw,thick,rounded corners,fill=vmcol,minimum width=26mm,minimum height=12mm,font=\small,align=center},
+  arr/.style={-{Stealth[length=2.5mm]},thick,accent},
+  bad/.style={-{Stealth[length=2.5mm]},very thick,warn,dashed}]
+
+  \node[m] (a) {Teammate A};
+  \node[m,below=4mm of a] (b) {Teammate B};
+  \node[m,below=4mm of b] (you) {You};
+  \node[vm,right=20mm of b] (vm) {Shared VM\\(container)};
+  \node[vm,right=18mm of vm] (fnd) {Build Portal VM};
+
+  \draw[arr] (a) -- (vm);
+  \draw[arr] (b) -- (vm);
+  \draw[arr] (you) -- (vm);
+  \draw[arr] (vm) -- (fnd);
+
+  \begin{scope}[on background layer]
+    \node[fence,fit=(a)(you)(vm)(fnd),label={[accent,font=\bfseries]above:Corporate network (road + fence)}] {};
+  \end{scope}
+
+  \node[draw,thick,rounded corners,fill=red!8,below=14mm of vm,font=\small,align=center] (net) {Random internet user};
+  \draw[bad] (net) -- node[right,font=\scriptsize]{blocked} (vm);
+\end{tikzpicture}
+\caption{The corporate network is both the \emph{road} (lets machines reach each
+other via internal IPs) and the \emph{fence} (keeps the public internet out).}
+\end{figure}
+
+\subsection{Checklist for a shared deployment}
+\begin{itemize}[leftmargin=1.4em]
+  \item Always-on VM on the corporate network (not someone's laptop).
+  \item \texttt{docker compose up -d --build} on that VM.
+  \item Firewall allows inbound port 8000.
+  \item Server listens on \texttt{0.0.0.0} (already configured).
+  \item \texttt{restart: unless-stopped} keeps it alive across reboots.
+  \item Remote workers connect through the \textbf{corporate VPN}.
+\end{itemize}
+
+% ==================================================================
+\section{Security considerations}
+% ==================================================================
+\begin{warnbox}
+This server has \textbf{no authentication}. Anyone who can reach its port can
+call the tool, and every call uses the \textbf{shared Jenkins token} stored in
+\texttt{.env}. This is acceptable \emph{only} inside the trusted corporate network.
+\end{warnbox}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Never} expose it to the public internet. Besides the security
+  risk, it could not reach the internal Build Portal VM (\texttt{10.x.x.x}) anyway.
+  \item Use a Jenkins \textbf{API token}, never a password.
+  \item \texttt{.env} is gitignored; secrets are passed at runtime, not baked
+  into the image.
+  \item The tool is \textbf{read-only}: its only action is one status-check POST.
+\end{itemize}
+
+% ==================================================================
+\section{Troubleshooting}
+% ==================================================================
+\begin{table}[h]
+\centering\small
+\begin{tabular}{@{}p{5.5cm}p{8.5cm}@{}}
+\toprule
+\textbf{Symptom} & \textbf{Likely cause / fix} \\
+\midrule
+Cursor cannot connect & Wrong URL/port, container not running, or firewall
+blocks the port. Check \texttt{docker compose logs}. \\
+Connects but tool errors & Server cannot reach \texttt{BUILD\_PORTAL\_BASE\_URL}.
+Verify network/VPN to the Build Portal VM. \\
+Works locally, not from another machine & You used \texttt{127.0.0.1}; use the
+host's real IP, and open the firewall port. \\
+SSL errors on https portal & Set \texttt{HTTP\_VERIFY\_SSL=false} (already the
+default). \\
+\bottomrule
+\end{tabular}
+\caption{Common issues mapped to the two network hops.}
+\end{table}
+
+% ==================================================================
+\section{Glossary}
+% ==================================================================
+\begin{description}[leftmargin=2.2cm,style=nextline]
+  \item[MCP] Model Context Protocol --- standard for AI tools to call functions.
+  \item[Tool] A function the AI can invoke (here \texttt{get\_build\_status}).
+  \item[\texttt{127.0.0.1}] ``This same computer'' (localhost).
+  \item[\texttt{0.0.0.0}] ``Listen on all interfaces'' (accept from outside).
+  \item[Port] A numbered door on a machine (we use 8000).
+  \item[Port mapping] Connecting a host port to a container port.
+  \item[Container] A portable box bundling app + runtime.
+  \item[SSE] Server-Sent Events --- the HTTP transport Spring~AI uses for MCP.
+  \item[Build Portal] The internal site that queries Jenkins/Bitbucket for us.
+\end{description}
+
+\vfill
+\begin{center}\small\itshape
+End of document --- Build Monitor architecture \& usage guide.
+\end{center}
+
+\end{document}

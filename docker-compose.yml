@@ -1,0 +1,10 @@
+services:
+  build-monitor-mcp:
+    build: .
+    container_name: build-monitor-mcp
+    ports:
+      - "8000:8000"
+    # Build portal URL + Jenkins credentials come from .env at runtime.
+    env_file:
+      - .env
+    restart: unless-stopped

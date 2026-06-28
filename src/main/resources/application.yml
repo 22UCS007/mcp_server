@@ -1,0 +1,18 @@
+server:
+  address: 0.0.0.0
+  port: 8000
+
+spring:
+  ai:
+    mcp:
+      server:
+        name: build-monitor
+        version: 1.0.0
+        sse-endpoint: /sse
+        sse-message-endpoint: /mcp/message
+
+build-portal:
+  base-url: ${BUILD_PORTAL_BASE_URL:http://build-portal-host.internal:5000}
+  jenkins-user: ${JENKINS_USER:}
+  jenkins-token: ${JENKINS_TOKEN:}
+  verify-ssl: ${HTTP_VERIFY_SSL:false}
